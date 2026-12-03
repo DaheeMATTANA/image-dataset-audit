@@ -13,6 +13,7 @@ to scratch/, or to reports/ with --save.
 """
 
 import json
+import os
 import statistics
 import subprocess
 import sys
@@ -130,7 +131,28 @@ def measure_gpu(model: str, batch: int, precision: str) -> dict:
         "seconds": seconds,
         "weights_mb": weights_mb,
         "peak_mb": torch.cuda.max_memory_allocated() / MB,
+        "reserved_mb": torch.cuda.memory_reserved() / MB,
+        "process_mb": process_mb(),
     }
+
+
+def process_mb() -> float:
+    """GPU memory nvidia-smi shows for this process: CUDA context + PyTorch's pool."""
+    out = subprocess.run(
+        [
+            "nvidia-smi",
+            "--query-compute-apps=pid,used_memory",
+            "--format=csv,noheader,nounits",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout
+    for line in out.splitlines():
+        pid, mib = line.split(", ")
+        if int(pid) == os.getpid():
+            return int(mib) * 2**20 / MB  # MiB -> MB
+    raise RuntimeError(f"Process {os.getpid()} not listed by nvidia-smi")
 
 
 def measure_full(model: str, batch: int, precision: str, n: int) -> dict:
@@ -254,6 +276,7 @@ def main() -> None:
         print(rows[-1])
     table = pd.DataFrame(rows)
     table["images_per_s"] = table["images"] / table["seconds"]
+    table["context_mb"] = table["process_mb"] - table["reserved_mb"]
     table["ms_per_batch"] = 1000 * table["batch"] / table["images_per_s"]
     table = table.assign(**machine).round(2)
     print(table.drop(columns=list(machine)).to_string(index=False))
