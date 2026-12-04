@@ -12,10 +12,11 @@ One-off investigations, separate from the pipeline. Each one answers a single qu
 | [Hash index entry size](#hash-index-entry-size) | How much memory does one entry of an in-memory hash index take, and does a smaller entry format change the total much? | `index_entry_size_experiment.py` | `reports/experiment_index_entry_size.csv` |
 | [Perceptual hashes on edited copies](#perceptual-hashes-on-edited-copies) | How far do aHash, dHash and pHash move when an image is resized, re-encoded, cropped or rotated, compared with unrelated images? | `perceptual_hash_experiment.py` | `reports/experiment_perceptual_hash.csv` |
 | [Hamming distances: Python loop vs NumPy](#hamming-distances-python-loop-vs-numpy) | How fast can all pairs of 64-bit hashes be compared in a pure Python loop, and with NumPy? | `time_hamming_case.py` | `reports/experiment_hamming_loop.csv` |
+| [Embedding cosines: fp16 vs fp32, known pairs, crops](#embedding-cosines-fp16-vs-fp32-known-pairs-crops) | How much does fp16 change an image embedding, and how close do two embedding models place copies, crops and unrelated images? | `embedding_cosine_experiment.py` | `reports/experiment_embedding_{precision,pairs,crops}.csv` |
 
 Conventions:
 
-- **Two kinds of scripts.** `jpeg_png_experiment.py`, `hashing_experiment.py` and `perceptual_hash_experiment.py` are exploration files with `# %%` cells, meant to be run cell by cell (VS Code, `ipykernel`). The `time_*_case.py` scripts are run whole from the terminal.
+- **Two kinds of scripts.** `jpeg_png_experiment.py`, `hashing_experiment.py`, `perceptual_hash_experiment.py` and `embedding_cosine_experiment.py` are exploration files with `# %%` cells, meant to be run cell by cell (VS Code, `ipykernel`). The `time_*_case.py` scripts are run whole from the terminal.
 - **Timed cases run in a new process,** never in an interactive kernel: earlier work in the same process (for example the state of glibc `malloc`) changes the speed.
 - **Run timings on AC power, with nothing else running.** On battery the laptop lowers CPU clock speeds, and other programs compete for cores and for the CPU's power budget; either makes cases slower and less stable.
 - **Outputs.** Intermediate files go to `scratch/` (git-ignored). Results quoted in this file are saved in `reports/`. The `time_*_case.py` scripts write their CSV to `scratch/` by default, since timings change from run to run; `--save` writes it to `reports/`.
@@ -321,4 +322,59 @@ Data: [`experiment_hamming_loop.csv`](../reports/experiment_hamming_loop.csv). O
 
 ```bash
 uv run python experiments/time_hamming_case.py --save
+```
+
+---
+
+## Embedding cosines: fp16 vs fp32, known pairs, crops
+
+**Question.** An embedding model turns an image into a vector; two images count as close when the cosine of their vectors is high (1 = same direction). Computing embeddings in fp16 (16-bit floats) instead of fp32 is several times faster on the GPU, but rounds every number. How much does fp16 move an embedding? And how do two models, CLIP ViT-B/32 (OpenAI weights) and DINOv2 ViT-B/14 (224 px input), place pairs whose relation is known: copies, crops, the same dish, unrelated images?
+
+**What it does.** Both models load with the same code and preprocessing as `benchmarks/bench_embeddings.py`: the short side is resized to 224 px and the center 224 × 224 kept. Cosines are computed in fp32, from fp32 vectors (fp16 embeddings are converted first).
+
+- **(a) fp16 vs fp32:** 5,000 sampled images (seed 42), each embedded by the fp32 model and by an fp16 copy of it, from the same preprocessed batch. One cosine per image, between its two embeddings.
+- **(b) Known pairs:** 7 pairs, each embedded in fp32 and in fp16. Four come from the hand labels in [`annotations/near_duplicate_review.csv`](../annotations/near_duplicate_review.csv), one pair per label drawn with seed 42 (`copy` with pHash distance ≤ 4, `near_copy` with note `crop`, `same_dish`, `unrelated`). Three are the images of the [perceptual hash experiment](#perceptual-hashes-on-edited-copies): `apple_pie/1005649` against its 10%-per-side crop, another apple pie and a pizza.
+- **(c) Crops:** 20 sampled images (seed 42), each compared with crops of itself that cut 5%, 10%, 20% and 30% of the width and height from each side (81%, 64%, 36% and 16% of the area kept). fp32.
+
+**Observed: (a) fp16 vs fp32** (cosine between the fp32 and fp16 embeddings of the same image, 5,000 images):
+
+| Model | Min cosine | Median cosine | Images below 0.999 |
+|---|---|---|---|
+| CLIP B/32 | 0.999767 | 0.999998 | 0 |
+| DINOv2 B/14 | 0.999753 | 0.999998 | 0 |
+
+**Observed: (b) known pairs** (cosine in fp32; fp16 − fp32 in brackets):
+
+| Pair | Images | CLIP B/32 | DINOv2 B/14 |
+|---|---|---|---|
+| Copy (pHash ≤ 4) | `pulled_pork_sandwich/3318161`, `3318245` | 0.9953 (+0.000021) | 0.9979 (−0.000055) |
+| Near copy, crop (hand label) | `seaweed_salad/1204673`, `2944779` | 0.9780 (−0.000084) | 0.9804 (−0.000083) |
+| Crop 10% per side | `apple_pie/1005649` and its crop | 0.9394 (−0.000056) | 0.9113 (−0.000012) |
+| Same dish (hand label) | `cannoli/561244`, `585560` | 0.8182 (−0.000066) | 0.6708 (+0.000018) |
+| Unrelated (hand label) | `creme_brulee/1816938`, `garlic_bread/793782` | 0.7434 (−0.000190) | 0.1543 (+0.000145) |
+| Same class, other image | `apple_pie/1005649`, `apple_pie/1011328` | 0.7423 (+0.000037) | 0.1693 (−0.000143) |
+| Other class | `apple_pie/1005649`, `pizza/1001116` | 0.6055 (+0.000060) | 0.0956 (+0.000122) |
+
+**Observed: (c) crops** (cosine between an image and its crop, 20 images):
+
+| Cut per side | Area kept | CLIP min / median / max | DINOv2 min / median / max |
+|---|---|---|---|
+| 5% | 81% | 0.9115 / 0.9578 / 0.9838 | 0.9330 / 0.9580 / 0.9942 |
+| 10% | 64% | 0.8746 / 0.9374 / 0.9676 | 0.8960 / 0.9539 / 0.9893 |
+| 20% | 36% | 0.7785 / 0.9042 / 0.9545 | 0.8002 / 0.8880 / 0.9709 |
+| 30% | 16% | 0.6851 / 0.8096 / 0.9248 | 0.3737 / 0.7545 / 0.9285 |
+
+- **fp16 moves an embedding by at most 0.000247 in cosine** (1 − 0.999753, DINOv2) over the 5,000 images. On the pairs, the largest change is 0.000190 (CLIP) and 0.000145 (DINOv2). No pair changes rank in either model; the closest two rows, CLIP's unrelated and same-class pairs, are 0.001154 apart in fp32 and 0.000927 in fp16.
+- **The two models use different scales.** CLIP gives the unrelated, same-class and other-class pairs 0.61–0.74; DINOv2 gives them 0.10–0.17. A cosine threshold set for one model does not carry over to the other.
+- **In both models, the copy, near-copy and crop pairs (≥ 0.91) are above all four other pairs (≤ 0.82).** The space between them is 0.9394 − 0.8182 = 0.1212 for CLIP and 0.9113 − 0.6708 = 0.2405 for DINOv2, about 520 times (CLIP: 0.1212 ÷ 0.000233) and 970 times (DINOv2: 0.2405 ÷ 0.000247) the largest fp16 change over the 5,000 images.
+- **Same class looks like unrelated:** two apple pie photos score 0.7423 (CLIP) and 0.1693 (DINOv2), next to the crème brûlée and garlic bread pair (0.7434 and 0.1543).
+- **The cosine falls as the crop grows, and its spread across images widens.** Up to 20% per side, all 20 DINOv2 crops stay above its same-dish pair (min 0.8002 vs 0.6708); CLIP's lowest crop falls below its own (0.7785 vs 0.8182). At 30%, CLIP's median (0.8096) is below its same-dish pair, and DINOv2's crops range from 0.3737 to 0.9285.
+- One pair per case and 20 images for the crops: the cosines show how each model places these examples, not a threshold or a ranking of the models. No duplicate threshold is chosen here.
+
+Data: [`experiment_embedding_precision.csv`](../reports/experiment_embedding_precision.csv) (one row per model), [`experiment_embedding_pairs.csv`](../reports/experiment_embedding_pairs.csv) (one row per pair and model; `cosine_fp32`, `cosine_fp16`, `fp16_minus_fp32`), [`experiment_embedding_crops.csv`](../reports/experiment_embedding_crops.csv) (one row per model and crop size; `crop_per_side` is the share cut from each side, `kept_area` = (1 − 2 × `crop_per_side`)²).
+
+**Run** (needs a CUDA GPU; reads 5,000 images from `data/` with 14 decode workers; about a minute, most of it for DINOv2). Open `experiments/embedding_cosine_experiment.py` in VS Code and run the cells in order, or:
+
+```bash
+uv run python experiments/embedding_cosine_experiment.py
 ```
