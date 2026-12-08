@@ -1,0 +1,15 @@
+case,image_a,image_b,model,cosine_fp32,cosine_fp16,fp16_minus_fp32
+"copy, pHash <= 4",pulled_pork_sandwich/3318161,pulled_pork_sandwich/3318245,clip_b32,0.99535,0.995371,2.1e-05
+"near copy, crop",seaweed_salad/1204673,seaweed_salad/2944779,clip_b32,0.977956,0.977872,-8.4e-05
+same dish,cannoli/561244,cannoli/585560,clip_b32,0.818157,0.818091,-6.6e-05
+unrelated,creme_brulee/1816938,garlic_bread/793782,clip_b32,0.743443,0.743253,-0.00019
+crop 10% per side,apple_pie/1005649,apple_pie/1005649 cropped 10% per side,clip_b32,0.93939,0.939334,-5.6e-05
+same class,apple_pie/1005649,apple_pie/1011328,clip_b32,0.742289,0.742326,3.7e-05
+other class,apple_pie/1005649,pizza/1001116,clip_b32,0.605457,0.605518,6e-05
+"copy, pHash <= 4",pulled_pork_sandwich/3318161,pulled_pork_sandwich/3318245,dinov2_b14,0.997925,0.99787,-5.5e-05
+"near copy, crop",seaweed_salad/1204673,seaweed_salad/2944779,dinov2_b14,0.980445,0.980363,-8.3e-05
+same dish,cannoli/561244,cannoli/585560,dinov2_b14,0.670789,0.670807,1.8e-05
+unrelated,creme_brulee/1816938,garlic_bread/793782,dinov2_b14,0.15427,0.154415,0.000145
+crop 10% per side,apple_pie/1005649,apple_pie/1005649 cropped 10% per side,dinov2_b14,0.911294,0.911282,-1.2e-05
+same class,apple_pie/1005649,apple_pie/1011328,dinov2_b14,0.169328,0.169184,-0.000143
+other class,apple_pie/1005649,pizza/1001116,dinov2_b14,0.095576,0.095699,0.000122

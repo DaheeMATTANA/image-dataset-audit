@@ -7,7 +7,7 @@ A reproducible data-quality pipeline for image datasets. It checks dataset integ
 
 The first target is [Food-101](https://data.vision.ee.ethz.ch/cvl/datasets_extra/food-101/) (101,000 images, 101 classes), a standard benchmark used from training tutorials to the evaluation suites of large vision-language models. The pipeline is designed to scale to datasets of ~10M images and, later, to video.
 
-> **Status:** in progress. Stages 1 (dataset profile) and 2 (corruption and exact duplicates) are done; see [Results](#results-food-101). Stage 3 (near-duplicates) is in progress: perceptual hashes are computed for every image, candidate pairs are listed, and their precision is measured on 184 hand-labeled pairs.
+> **Status:** in progress. Stages 1 to 4 are done; see [Results](#results-food-101): dataset profile, corruption and exact duplicates, near-duplicates (perceptual hashes, with precision measured on 184 hand-labeled pairs), and embeddings (every image embedded by CLIP and DINOv2). Next: semantic duplicates from the embeddings.
 
 ---
 
@@ -25,8 +25,8 @@ The first target is [Food-101](https://data.vision.ee.ethz.ch/cvl/datasets_extra
 |---|---|---|---|---|
 | 1 | Dataset profile | Split and metadata checks; formats, color modes, resolutions, file sizes | Data profile | ✅ done |
 | 2 | Corruption and exact duplicates | Full decode with Pillow, SHA-256 hashing | Corruption and exact-duplicate report | ✅ done |
-| 3 | Near-duplicates | Perceptual hashing (aHash, dHash, pHash), Hamming distance, 184 hand-labeled pairs | Near-duplicate list with measured precision | 🟡 in progress |
-| 4 | Embeddings | Pretrained vision encoder (open_clip) | Embeddings for the full dataset | ⚪ planned |
+| 3 | Near-duplicates | Perceptual hashing (aHash, dHash, pHash), Hamming distance, 184 hand-labeled pairs | Near-duplicate list with measured precision | ✅ done |
+| 4 | Embeddings | Pretrained vision encoders (CLIP ViT-B/32 with open_clip, DINOv2 ViT-B/14 with timm), fp16 on the GPU | Embeddings for the full dataset | ✅ done |
 | 5 | Semantic duplicates | Cosine similarity, threshold from a precision/recall curve | Semantic duplicates with precision and recall | ⚪ planned |
 | 6 | Nearest-neighbor search at scale | Exact vs approximate search (FAISS) | Speed/recall trade-off table | ⚪ planned |
 | 7 | Curation table | Columnar storage, one row per image, one column per signal | Parquet table | ⚪ planned |
@@ -185,6 +185,51 @@ Each distance is estimated separately and scaled to all the pairs at that distan
 
 Report: [`near_duplicate_precision.csv`](reports/near_duplicate_precision.csv) (one row per hash and distance: pairs, same-class pairs, known copies, labeled, positives, estimated copies, copies per same-class pair, precision per distance and cumulative).
 
+### Stage 4: embeddings
+
+Script: [`src/compute_embeddings.py`](src/compute_embeddings.py). Every image is embedded by two pretrained image encoders. An encoder turns an image into a vector of numbers; images that look alike get vectors that point in similar directions, which later stages measure with the cosine.
+
+| Model | Library and weights | Input | Vector size |
+|---|---|---|---|
+| CLIP ViT-B/32 (image tower only) | `open_clip`, `ViT-B-32-quickgelu`, OpenAI weights | 224 × 224 | 512 |
+| DINOv2 ViT-B/14 | `timm`, `vit_base_patch14_dinov2.lvd142m` | 224 × 224 | 768 |
+
+Images are decoded as in stage 2 (`convert("RGB")`, EXIF orientation not applied), then preprocessed by each model's own transform. Both models run in fp16 on the GPU, in batches of 64.
+
+How the vectors are stored, per model:
+
+- **Unit length:** each vector is divided by its length, so the dot product of two stored vectors is their cosine. The length before dividing is kept in a separate file (`norms_*.npy`, fp32).
+- **fp16:** over 5,000 sampled images, the cosine between an image's fp16 and fp32 embeddings is at least 0.999767 (CLIP) and 0.999753 (DINOv2); see the [embedding cosine experiment](experiments/README.md#embedding-cosines-fp16-vs-fp32-known-pairs-crops).
+- **Shards:** vectors are written in `.npy` files of 10,000 rows (`vectors_00000.npy`, ...). Row *i* across the shards, in file-name order, is the image on row *i* of `image_ids.csv`.
+- **Failed decodes:** an image that fails to decode keeps its row, with NaN in its vector and its norm, so the row order still matches `image_ids.csv`.
+- **Reruns:** each shard is written under a temporary name and renamed when complete, so an interrupted run leaves only whole shards; a rerun skips them and embeds the rest. A rerun on a different image list stops instead of mixing two lists.
+
+| Check | CLIP B/32 | DINOv2 B/14 |
+|---|---|---|
+| Images embedded (one row each) | 101,000 | 101,000 |
+| Failed to decode | 0 | 0 |
+| Shards | 11 | 11 |
+| Vector size | 512 | 768 |
+| Size on disk (1 MB = 10⁶ bytes) | 105.8 MB | 157.5 MB |
+| Length of the stored vectors (min–max) | 0.999768–1.000218 | 0.999911–1.000100 |
+
+The stored lengths differ from 1 only by fp16 rounding.
+
+Batch size 64 is the fastest of the tested sizes (64 to 512) on the full path (decode, copy, forward) for both models in [`benchmark_embeddings.csv`](reports/benchmark_embeddings.csv).
+
+Report: [`embeddings_summary.csv`](reports/embeddings_summary.csv) (one row per model). The vectors (`outputs/embeddings/<model>/`) are regenerated by the script and not committed. To load them:
+
+```python
+import numpy as np
+import pandas as pd
+from pathlib import Path
+
+folder = Path("outputs/embeddings/clip_b32")
+ids = pd.read_csv(folder / "image_ids.csv")["image_id"]
+vectors = np.concatenate([np.load(p) for p in sorted(folder.glob("vectors_*.npy"))])
+norms = np.concatenate([np.load(p) for p in sorted(folder.glob("norms_*.npy"))])
+```
+
 ### Benchmark: integrity check throughput
 
 Script: [`benchmarks/bench_workers.py`](benchmarks/bench_workers.py). It times `check_integrity` (stage 2) on a fixed-seed random sample of images against a 1-worker run: one run per configuration, warm page cache, worker pool start-up included, glibc `malloc` thresholds fixed (see [Benchmarks](#benchmarks)). Machine: Intel Core i7-13650HX (6 performance cores with 2 threads each, 8 efficiency cores; 20 logical CPUs), Python 3.12, `forkserver` start method.
@@ -240,6 +285,7 @@ Plot: [threads vs processes](reports/benchmark_threads_plot.png). Full results: 
 - Linux or macOS
 - [uv](https://docs.astral.sh/uv/) (installs Python 3.12 and all dependencies)
 - ~10 GB of free disk space
+- For stage 4: an NVIDIA GPU with CUDA (PyTorch is installed from the CUDA 12.8 build)
 
 ### Installation
 
@@ -276,6 +322,7 @@ Each stage is a standalone script. It reads from `data/`, writes small results (
 | `src/find_near_duplicate_candidates.py` | 3 | `reports/near_duplicate_distance_counts.csv`, `outputs/near_duplicate_candidates_{dhash,phash}.csv` (needs `outputs/perceptual_hashes.csv`) |
 | `src/plot_near_duplicate_distances.py` | 3 | `reports/near_duplicate_distance_counts_plot.png` (needs `reports/near_duplicate_distance_counts.csv`) |
 | `src/measure_near_duplicate_precision.py` | 3 | `reports/near_duplicate_precision.csv` (needs `reports/near_duplicate_distance_counts.csv`, `outputs/exact_duplicates_pixel.csv`, `annotations/near_duplicate_review.csv`) |
+| `src/compute_embeddings.py` | 4 | `outputs/embeddings/<model>/` (`image_ids.csv`, `vectors_*.npy`, `norms_*.npy`), `reports/embeddings_summary.csv` |
 
 ```bash
 uv run python src/check_metadata.py
@@ -287,6 +334,7 @@ uv run python src/compute_perceptual_hashes.py --workers 0
 uv run python src/find_near_duplicate_candidates.py
 uv run python src/plot_near_duplicate_distances.py
 uv run python src/measure_near_duplicate_precision.py
+uv run python src/compute_embeddings.py
 ```
 
 `check_integrity.py` fully decodes every image and records two SHA-256 hashes per image: one of the file bytes, and one of the decoded pixels (after `convert("RGB")`, EXIF orientation not applied, which is what a typical training loader sees). Options:
@@ -304,6 +352,11 @@ uv run python src/measure_near_duplicate_precision.py
 `find_near_duplicate_candidates.py` compares every pair of images in one process, one row at a time, so memory stays small for the comparison itself; the candidate pairs are kept in memory until they are written. The radius per hash is set in `RADIUS` at the top of the script. Options:
 
 - `--sample N`: use a random sample of N images (fixed seed); all outputs go to `outputs/` with a `_sampleN` suffix, so `reports/` is not touched.
+
+`compute_embeddings.py` runs the models on the GPU and exits if no CUDA GPU is found. A rerun keeps the finished shards and embeds the rest; delete the model's folder to start over. Options:
+
+- `--models M [M ...]`: models to run, `clip_b32` and/or `dinov2_b14` (default both).
+- `--sample N`: embed a random sample of N images (fixed seed), in `image_id` order; writes `outputs/embeddings_sampleN/<model>/` only, no report.
 
 ### Benchmarks
 
@@ -364,7 +417,7 @@ image-dataset-audit/
 
 ### Tools
 
-Python 3.12 · uv · Pillow · pandas · NumPy · matplotlib · imagehash · tqdm · pytest · Ruff · PyTorch and open_clip · FAISS · pyarrow / Parquet
+Python 3.12 · uv · Pillow · pandas · NumPy · matplotlib · imagehash · tqdm · pytest · Ruff · PyTorch, open_clip and timm · FAISS · pyarrow / Parquet
 
 ---
 
