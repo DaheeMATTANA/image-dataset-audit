@@ -118,3 +118,17 @@ def test_changed_image_list_stops(tmp_path, fake_stage):
     stage.embed_model("fake", paths, out, device="cpu")
     with pytest.raises(SystemExit, match="lists other images"):
         stage.embed_model("fake", paths[1:], out, device="cpu")
+
+
+def test_summary_counts_rows_failures_and_lengths(tmp_path, fake_stage):
+    paths = make_images(tmp_path / "images", 10)
+    paths[5].write_bytes(b"not a jpeg")
+    out = tmp_path / "out"
+    stage.embed_model("fake", paths, out, device="cpu")
+    row = stage.summarize("fake", out)
+
+    assert (row["images"], row["failed"], row["shards"]) == (10, 1, 3)
+    assert row["dim"] == 3 * SIZE * SIZE
+    assert row["bytes"] == sum(p.stat().st_size for p in out.iterdir())
+    # the NaN row is left out of the length range
+    assert 0.999 < row["min_length"] <= row["max_length"] < 1.001

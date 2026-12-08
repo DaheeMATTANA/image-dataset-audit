@@ -14,6 +14,9 @@ Output, per model, in outputs/embeddings/<model>/:
 An image that fails to decode gets a NaN vector and a NaN norm.
 Finished shards are skipped on a rerun; delete the folder to start over.
 With --sample N: outputs/embeddings_sampleN/<model>/
+
+Full run only: reports/embeddings_summary.csv, one row per model folder on disk
+(images, failed decodes, shards, vector size, bytes, stored length range).
 """
 
 import argparse
@@ -28,7 +31,7 @@ from PIL import ImageFile
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
-from image_dataset_audit.dataset import OUTPUTS, list_images, sample_images
+from image_dataset_audit.dataset import OUTPUTS, REPORTS, list_images, sample_images
 from image_dataset_audit.embeddings import MODELS, WORKERS, ImageFiles, load_model
 
 # Truncated files must raise an error, never be silently padded.
@@ -148,6 +151,33 @@ def embed_model(
     print(f"Saved: {out_dir}")
 
 
+def summarize(name: str, out_dir: Path) -> dict:
+    """One summary row, read back from the shards, one shard in memory at a time."""
+    shards = sorted(out_dir.glob("vectors_*.npy"))
+    images = failed = dim = 0
+    low, high = np.inf, -np.inf
+    for path in shards:
+        unit = np.load(path).astype(np.float32)
+        lengths = np.linalg.norm(unit, axis=1)  # NaN for images that failed to decode
+        ok = lengths[~np.isnan(lengths)]
+        images += len(unit)
+        failed += len(unit) - len(ok)
+        dim = unit.shape[1]
+        if len(ok):
+            low, high = min(low, ok.min()), max(high, ok.max())
+    return {
+        "model": name,
+        "images": images,
+        "failed": failed,
+        "shards": len(shards),
+        "dim": dim,
+        "bytes": sum(p.stat().st_size for p in out_dir.iterdir()),
+        # stored vectors are unit length up to fp16 rounding
+        "min_length": round(float(low), 6),
+        "max_length": round(float(high), 6),
+    }
+
+
 def parse_args() -> argparse.Namespace:
     """Command-line options; exits with a usage error on invalid values."""
     parser = argparse.ArgumentParser(
@@ -183,6 +213,19 @@ def main() -> None:
 
     for name in args.models:
         embed_model(name, paths, OUTPUTS / folder / name)
+
+    if args.sample is None:  # a sample run checks the code: reports/ is not touched
+        # every model folder on disk, so a run with --models keeps the other's row
+        summary = pd.DataFrame(
+            [
+                summarize(name, OUTPUTS / folder / name)
+                for name in MODELS
+                if (OUTPUTS / folder / name / "image_ids.csv").exists()
+            ]
+        )
+        summary.to_csv(REPORTS / "embeddings_summary.csv", index=False)
+        print(summary.to_string(index=False))
+        print(f"Saved: {REPORTS / 'embeddings_summary.csv'}")
 
 
 if __name__ == "__main__":
