@@ -13,7 +13,6 @@
 
 # %%
 import copy
-import sys
 
 import pandas as pd
 import torch
@@ -25,8 +24,7 @@ from image_dataset_audit.dataset import IMAGES, REPORTS, ROOT, sample_images
 
 # %%
 # same model loading and preprocessing as the benchmark
-sys.path.insert(0, str(ROOT / "benchmarks"))
-from bench_embeddings import MODELS, WORKERS, ImageFiles, load_model  # noqa: E402
+from image_dataset_audit.embeddings import MODELS, WORKERS, ImageFiles, load_model
 
 N = 5000  # images for the fp16 vs fp32 comparison
 BATCH = 64
