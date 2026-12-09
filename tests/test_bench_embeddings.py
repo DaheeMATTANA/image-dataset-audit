@@ -1,4 +1,5 @@
-"""Tests for process_mb(), with fake nvidia-smi output: no GPU needed."""
+"""Tests for bench_embeddings: process_mb() with fake nvidia-smi output, and use
+of the package helpers. No GPU needed."""
 
 import os
 import subprocess
@@ -7,6 +8,7 @@ import pytest
 
 import bench_embeddings
 from bench_embeddings import process_mb
+from image_dataset_audit import embeddings
 
 
 def fake_nvidia_smi(monkeypatch, stdout: str) -> None:
@@ -24,3 +26,10 @@ def test_process_mb_raises_when_process_missing(monkeypatch):
     fake_nvidia_smi(monkeypatch, "1234, 500\n")
     with pytest.raises(RuntimeError, match="not listed"):
         process_mb()
+
+
+def test_benchmark_uses_package_helpers():
+    # a local copy could drift and time different preprocessing than the stage
+    assert bench_embeddings.load_model is embeddings.load_model
+    assert bench_embeddings.ImageFiles is embeddings.ImageFiles
+    assert bench_embeddings.MODELS is embeddings.MODELS
